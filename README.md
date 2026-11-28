@@ -74,15 +74,47 @@ platform_packages =
     toolchain-gccarmnoneeabi @ file:///abs/path/dist/toolchain-gccarmnoneeabi-darwin_arm64-1.150201.0.tar.gz
 ```
 
-From the PlatformIO registry, publishing every tarball under the same version:
-
-```sh
-for f in dist/*.tar.gz; do pio pkg publish "$f" --owner <you>; done
-```
+From the PlatformIO Registry (once published, see below):
 
 ```ini
-platform_packages = <you>/toolchain-gccarmnoneeabi @ 1.150201.0
+platform_packages = vtneil/toolchain-gccarmnoneeabi @ 1.150201.0
 ```
+
+PlatformIO picks the archive for the host system it runs on.
+
+## PlatformIO Registry
+
+The packages are published as `vtneil/toolchain-gccarmnoneeabi`. All
+archives of one release share a version and each covers different host
+systems, so the registry serves the right one to each host. The name doesn't
+clash with `platformio/toolchain-gccarmnoneeabi`, because registry names
+are scoped by owner.
+
+`registry.py` validates the archives the way `pio pkg publish` and
+PlatformIO's installer will, and queries the registry read-only:
+
+- package type is detected as `tool`
+- the manifest is valid
+- the `.sha256` files match
+- file names are plain ASCII, and no paths or links point outside the package
+- the key executables are present
+- every host system is covered exactly once
+- this version and system isn't already published
+
+```sh
+pip install platformio
+python3 registry.py check --tag v1.150201.0     # dry run on the GitHub release assets
+python3 registry.py publish --tag v1.150201.0 --yes   # needs `pio account login`
+```
+
+Or from CI: run the **PlatformIO Registry** workflow with the release tag.
+It only checks unless *publish* is ticked. Publishing needs the repository
+secret `PLATFORMIO_AUTH_TOKEN` (from `pio account token`) and runs in the
+`platformio-registry` environment, which can require your approval.
+
+`pio pkg publish` refuses a version and system that's already published.
+To ship a fixed archive, bump the packaging revision
+(`1.150201.0` -> `1.150201.1`) rather than unpublishing and reusing a version.
 
 ## GCC 15 notes
 

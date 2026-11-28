@@ -1,0 +1,53 @@
+name: PlatformIO Registry
+
+# Checks the assets of a GitHub release for the PlatformIO Registry and,
+# only when `publish` is ticked, publishes them as
+# vtneil/toolchain-gccarmnoneeabi.
+#
+# Publishing needs the repository secret PLATFORMIO_AUTH_TOKEN
+# (`pio account token`) and runs in the `platformio-registry` environment,
+# where you can require a manual approval.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub release tag, e.g. v1.150201.0"
+        required: true
+      publish:
+        description: "Really publish to the PlatformIO Registry"
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade platformio
+      - name: Check release assets (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python registry.py check --tag "${{ inputs.tag }}"
+
+  publish:
+    needs: check
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    environment: platformio-registry
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade platformio
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORMIO_AUTH_TOKEN: ${{ secrets.PLATFORMIO_AUTH_TOKEN }}
+        run: |
+          test -n "$PLATFORMIO_AUTH_TOKEN" || { echo "secret PLATFORMIO_AUTH_TOKEN is not set"; exit 1; }
+          python registry.py publish --tag "${{ inputs.tag }}" --yes
