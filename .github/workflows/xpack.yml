@@ -1,0 +1,144 @@
+name: xPack repackage
+
+# Repackages the xPack GNU Arm Embedded GCC release (see XPACK_VERSION in
+# build.py) as PlatformIO packages, smoke-tests each one on its native host,
+# and optionally publishes a GitHub release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub release after tests pass"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - build.py
+      - tests/**
+      - .github/workflows/xpack.yml
+  pull_request:
+    paths:
+      - build.py
+      - tests/**
+      - .github/workflows/xpack.yml
+
+concurrency:
+  group: xpack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    name: pack ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64, darwin-x64, linux-arm64, linux-x64, windows]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build package
+        run: python3 build.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: pkg-${{ matrix.target }}
+          path: dist/
+          retention-days: 7
+          compression-level: 0
+
+  test:
+    name: test ${{ matrix.target }} on ${{ matrix.runner }}
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15,         arch: arm64 }
+          - { target: darwin-x64,   runner: macos-15-intel,   arch: x64 }
+          - { target: linux-x64,    runner: ubuntu-24.04,     arch: x64 }
+          - { target: linux-arm64,  runner: ubuntu-24.04-arm, arch: arm64 }
+          - { target: windows,      runner: windows-2025,     arch: x64 }
+          - { target: windows,      runner: windows-11-arm,   arch: arm64 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          architecture: ${{ matrix.arch }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: pkg-${{ matrix.target }}
+          path: dist
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+      - name: Smoke test
+        shell: bash
+        run: python tests/smoke.py dist/*.tar.gz
+
+  release:
+    name: publish release
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r PKG_VERSION XPACK_VERSION GCC_VERSION < <(python3 - <<'EOF'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+          print(b.DEFAULT_PKG_VERSION, b.XPACK_VERSION, b.GCC_VERSION)
+          EOF
+          )
+          TAG="v${PKG_VERSION}"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          {
+            echo "GCC **${GCC_VERSION}**, repackaged from [xPack GNU Arm Embedded GCC ${XPACK_VERSION}](https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/tag/v${XPACK_VERSION}) as PlatformIO packages."
+            echo
+            echo "| Host | Package |"
+            echo "|---|---|"
+            for f in dist/*.tar.gz; do
+              n=$(basename "$f")
+              sys=${n#toolchain-gccarmnoneeabi-}; sys=${sys%-${PKG_VERSION}.tar.gz}
+              hosts=$(echo "$sys" | sed 's/-/`, `/g')
+              echo "| \`${hosts}\` | [${n}](${BASE}/${n}) |"
+            done
+            echo
+            echo "Windows arm64 uses the x64 binaries under Windows' built-in x64 emulation; xPack does not ship native Windows-on-Arm builds."
+            echo
+            echo "### Use in \`platformio.ini\`"
+            echo
+            echo '```ini'
+            echo "platform_packages ="
+            echo "    toolchain-gccarmnoneeabi @ ${BASE}/toolchain-gccarmnoneeabi-linux_x86_64-${PKG_VERSION}.tar.gz"
+            echo '```'
+            echo
+            echo "Pick the URL for the host that runs PlatformIO. SHA-256 checksums are attached as \`.sha256\` files."
+            echo
+            echo "Every package passed the smoke test on its native GitHub runner: C and C++ builds for Cortex-M0+/M4/M7/M33 with newlib and newlib-nano, plus a PlatformIO \`ststm32\` CMSIS build."
+          } > notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "GCC ${GCC_VERSION} (xPack ${XPACK_VERSION}) — ${PKG_VERSION}" \
+              --notes-file notes.md
+          fi
