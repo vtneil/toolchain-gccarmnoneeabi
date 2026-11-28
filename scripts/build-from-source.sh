@@ -365,12 +365,15 @@ build_host_tools() {
   build_binutils
   build_gdb
 
-  log "gcc $GCC_VERSION host tools for $HOST"
+  log "gcc $GCC_VERSION host tools for ${HOST:-$TAG}"
   fresh gcc-host
   run gcch-configure gcc_configure "$PREFIX" "$SYSROOT" \
     --enable-languages=c,c++,fortran --with-headers=yes
-  run gcch-make make MAKEINFO=true -j"$JOBS" all-gcc all-lto-plugin
-  run gcch-install make MAKEINFO=true install-gcc install-lto-plugin
+  # libcc1 (GDB's `compile` command) as in a full build; not on Windows
+  local extra_all="" extra_install=""
+  if [[ -z $HOST ]]; then extra_all=all-libcc1; extra_install=install-libcc1; fi
+  run gcch-make make MAKEINFO=true -j"$JOBS" all-gcc all-lto-plugin $extra_all
+  run gcch-install make MAKEINFO=true install-gcc install-lto-plugin $extra_install
 }
 
 # --------------------------------------------------------------- finishing
@@ -389,7 +392,7 @@ cleanup_and_strip() {
   for n in gcc binutils gdb newlib gmp mpfr mpc isl expat; do
     mkdir -p "$PREFIX/share/licenses/$n"
     for lic in "$WORK/src/$n"/COPYING* "$WORK/src/$n"/LICENSE*; do
-      [[ -f $lic ]] && cp "$lic" "$PREFIX/share/licenses/$n/"
+      if [[ -f $lic ]]; then cp "$lic" "$PREFIX/share/licenses/$n/"; fi
     done
   done
 }
