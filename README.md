@@ -1,7 +1,15 @@
-# toolchain-gccarmnoneeabi (xPack GCC 15.2.1)
+# toolchain-gccarmnoneeabi
 
-PlatformIO packages of the [xPack GNU Arm Embedded GCC](https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack)
-release **15.2.1-1.1**, repackaged for each host system.
+PlatformIO packages of the GNU Arm toolchain (`arm-none-eabi`) for six host
+systems, in two release lines:
+
+| Release | GCC | Source | How |
+|---|---|---|---|
+| `1.150201.x` | 15.2.1 | [xPack GNU Arm Embedded GCC](https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack) 15.2.1-1.1 | repackaged (`build.py`, workflow `xpack.yml`) |
+| `1.160200.x` | 16.2.0 | upstream GNU sources | built from source (`scripts/`, workflow `source.yml`) |
+
+Both follow the Arm GNU Toolchain's configure options and multilib set, and
+ship GCC (C, C++, Fortran), binutils, newlib, newlib-nano and GDB.
 
 | Target         | xPack asset            | PlatformIO `system`              |
 |----------------|------------------------|----------------------------------|
@@ -11,14 +19,14 @@ release **15.2.1-1.1**, repackaged for each host system.
 | `linux-x64`    | `linux-x64.tar.gz`     | `linux_x86_64`                   |
 | `windows`      | `win32-x64.zip`        | `windows_amd64`, `windows_arm64` |
 
-xPack does not publish native Windows-on-Arm binaries. The Windows package
+Neither release has native Windows-on-Arm binaries. The Windows package
 uses the x64 binaries for both systems, so on Windows arm64 they run under
 Windows' built-in x64 emulation.
 
-Package version: `1.150201.0`. This follows PlatformIO's `1.MMmmpp.R`
-scheme for this package, where `R` is the packaging revision.
+Package versions follow PlatformIO's `1.MMmmpp.R` scheme for this package
+(GCC `MM.mm.pp`, packaging revision `R`).
 
-## Build
+## Build: xPack repackage (GCC 15.2.1)
 
 Needs Python 3.12 or newer and nothing else.
 
@@ -35,6 +43,40 @@ For each target the script:
 2. extracts it and removes the top-level `xpack-…` folder
 3. writes `package.json` at the package root
 4. packs `dist/toolchain-gccarmnoneeabi-<system>-<version>.tar.gz` with a `.sha256` file next to it. Symlinks are kept and owner/group are set to root.
+
+## Build from source (GCC 16.2.0)
+
+`scripts/versions.env` pins the component versions; `scripts/sources.sha256`
+pins the source archives (CI refuses anything unpinned).
+
+```sh
+scripts/build-from-source.sh                       # full native build (Linux, macOS)
+scripts/build-from-source.sh --libs-from DIR       # host tools only, target libs from DIR
+scripts/build-from-source.sh --host x86_64-w64-mingw32 --libs-from DIR   # Windows, on Linux
+scripts/build-from-source.sh --help
+```
+
+Steps are resumable: finished steps leave a stamp in `work/src/<host>/stamps/`
+and are skipped on the next run (`--clean` starts over). Logs are in
+`work/src/<host>/logs/`. The packages carry the license texts in
+`share/licenses/` and a README generated from `scripts/package-README.md`.
+
+### Source-build CI
+
+`gh workflow run source.yml` (add `-f release=true` to publish the GitHub
+release `v1.160200.0` with the packages and the unchanged upstream source
+archives). GitHub-hosted jobs are limited to 6 hours, so:
+
+- the target libraries (newlib, libgcc, libstdc++, libgfortran for all
+  multilibs) are host-independent and built once, on Linux x64 in a
+  `manylinux_2_28` container (glibc 2.28), split into three chained jobs
+  that hand over the install tree;
+- Linux arm64, macOS arm64/x64 and Windows build only binutils, GDB and the
+  GCC executables and reuse those target libraries (`--libs-from`);
+- every job has `timeout-minutes: 340`.
+
+Each package is then checked for non-system shared-library dependencies and
+smoke-tested on its native runner.
 
 ## CI and releases
 

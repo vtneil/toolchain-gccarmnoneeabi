@@ -5,7 +5,8 @@ Smoke-test a toolchain-gccarmnoneeabi package tarball on the current host.
     python3 tests/smoke.py dist/toolchain-gccarmnoneeabi-<system>-<ver>.tar.gz [--no-pio]
 
 1. Extract it and compile/link C and C++ programs for several Cortex-M cores,
-   with newlib and newlib-nano.
+   with newlib and newlib-nano; link a Fortran program if gfortran is
+   included; check that GDB starts.
 2. Unless --no-pio: build an STM32 CMSIS project with PlatformIO, using the
    tarball through `platform_packages`.
 """
@@ -49,6 +50,17 @@ int main() {
 }
 """
 
+F90_SRC = """\
+program t
+  integer :: i, s
+  s = 0
+  do i = 1, 10
+    s = s + i
+  end do
+  print *, s
+end program t
+"""
+
 CONFIGS = [
     ["-mcpu=cortex-m0plus", "-mthumb"],
     ["-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=hard", "-mfpu=fpv4-sp-d16"],
@@ -85,6 +97,23 @@ def toolchain_tests(pkg: Path, work: Path) -> None:
                      str(work / src), "-o", str(out)],
                     stderr=subprocess.DEVNULL)  # silence nosys "not implemented" warnings
                 run([size, str(out)])
+
+    gfortran = bindir / f"arm-none-eabi-gfortran{EXE}"
+    if gfortran.exists():
+        (work / "t.f90").write_text(F90_SRC)
+        for i in (0, 1):
+            out = work / f"f90-{i}.elf"
+            run([gfortran, *CONFIGS[i], "--specs=nosys.specs", "-Os",
+                 "-Wl,--no-warn-rwx-segments", str(work / "t.f90"), "-o", str(out)],
+                stderr=subprocess.DEVNULL)
+            run([size, str(out)])
+
+    gdb = bindir / f"arm-none-eabi-gdb{EXE}"
+    res = run([gdb, "--batch", "-nx", "-ex", "show version",
+               str(work / "c-1-0.elf")], capture_output=True, text=True)
+    print(res.stdout.splitlines()[0] if res.stdout else "")
+    if "GNU gdb" not in res.stdout:
+        raise SystemExit("arm-none-eabi-gdb did not start properly")
 
 
 PIO_INI = """\

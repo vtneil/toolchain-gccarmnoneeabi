@@ -1,0 +1,278 @@
+name: Source build
+
+# Builds arm-none-eabi GCC (scripts/versions.env) from source for six hosts,
+# smoke-tests each package on its native runner and optionally publishes a
+# GitHub release with the packages and the exact source archives.
+#
+# Every job stays under GitHub's 6-hour limit:
+#   - target libraries (newlib, libgcc, libstdc++, libgfortran for all
+#     multilibs) don't depend on the host, so they are built once, on Linux
+#     x64, in three chained jobs that hand over the install tree;
+#   - the other hosts build only binutils, GDB and the GCC executables and
+#     copy the target libraries from the Linux x64 package (--libs-from).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub release after tests pass"
+        type: boolean
+        default: false
+
+concurrency:
+  group: source-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MANYLINUX_PY: /opt/python/cp313-cp313/bin
+
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: downloads/src
+          key: sources-${{ hashFiles('scripts/sources.sha256', 'scripts/versions.env') }}
+      - name: Download and verify sources
+        run: scripts/build-from-source.sh --fetch-only
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sources
+          path: downloads/src/
+          retention-days: 7
+          compression-level: 0
+
+  # ----------------------------------------------- Linux x64, full build
+  libs-1:
+    name: linux-x64 1/3 (host libs, binutils, GDB, newlib)
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: downloads/src }
+      - run: dnf install -y file m4 xz bzip2
+      - name: Build
+        run: scripts/build-from-source.sh --until newlib-nano --no-pack
+      - name: Hand over the install tree
+        if: always()
+        run: tar -C work/src -cf stage.tar --exclude=linux-x64/build --exclude=linux-x64/src linux-x64
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: stage-1, path: stage.tar, retention-days: 3, compression-level: 1 }
+
+  libs-2:
+    name: linux-x64 2/3 (GCC + target libraries)
+    needs: libs-1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: downloads/src }
+      - uses: actions/download-artifact@v8
+        with: { name: stage-1 }
+      - run: dnf install -y file m4 xz bzip2
+      - run: mkdir -p work/src && tar -C work/src -xf stage.tar && rm stage.tar
+      - name: Build
+        run: scripts/build-from-source.sh --until gcc-final --no-pack
+      - name: Hand over the install tree
+        if: always()
+        run: tar -C work/src -cf stage.tar --exclude=linux-x64/build --exclude=linux-x64/src linux-x64
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: stage-2, path: stage.tar, retention-days: 3, compression-level: 1 }
+
+  libs-3:
+    name: linux-x64 3/3 (libstdc++-nano, merge, pack)
+    needs: libs-2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: downloads/src }
+      - uses: actions/download-artifact@v8
+        with: { name: stage-2 }
+      - run: dnf install -y file m4 xz bzip2
+      - run: mkdir -p work/src && tar -C work/src -xf stage.tar && rm stage.tar
+      - name: Build, verify and pack
+        run: PATH="$MANYLINUX_PY:$PATH" scripts/build-from-source.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: pkg-linux-x64, path: dist/, retention-days: 7, compression-level: 0 }
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: logs-linux-x64, path: work/src/linux-x64/logs/, retention-days: 7 }
+
+  # ------------------------------ other hosts: host tools + target libraries
+  host:
+    name: ${{ matrix.target }} (host tools)
+    needs: libs-3
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-arm64,  runner: ubuntu-24.04-arm, container: "quay.io/pypa/manylinux_2_28_aarch64" }
+          - { target: darwin-arm64, runner: macos-15,         container: "" }
+          - { target: darwin-x64,   runner: macos-15-intel,   container: "" }
+          - { target: windows,      runner: ubuntu-24.04,     container: "", host: x86_64-w64-mingw32 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: downloads/src }
+      - uses: actions/download-artifact@v8
+        with: { name: pkg-linux-x64, path: libs-pkg }
+      - name: Build prerequisites
+        run: |
+          if command -v dnf >/dev/null; then dnf install -y file m4 xz bzip2; fi
+          if [ "${{ matrix.target }}" = windows ]; then
+            sudo apt-get update
+            sudo apt-get install -y g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix m4
+            sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+            sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          fi
+      - name: Unpack Linux x64 package (target libraries)
+        run: mkdir libs && tar -C libs -xzf libs-pkg/*.tar.gz
+      - name: Build, verify and pack
+        run: |
+          [ -d "$MANYLINUX_PY" ] && export PATH="$MANYLINUX_PY:$PATH"
+          scripts/build-from-source.sh --libs-from libs ${{ matrix.host && format('--host {0}', matrix.host) || '' }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "pkg-${{ matrix.target }}", path: dist/, retention-days: 7, compression-level: 0 }
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: "logs-${{ matrix.target }}", path: "work/src/*/logs/", retention-days: 7 }
+
+  # ------------------------------------------------------------------ test
+  test:
+    name: test ${{ matrix.target }} on ${{ matrix.runner }}
+    needs: [libs-3, host]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15,         arch: arm64 }
+          - { target: darwin-x64,   runner: macos-15-intel,   arch: x64 }
+          - { target: linux-x64,    runner: ubuntu-24.04,     arch: x64 }
+          - { target: linux-arm64,  runner: ubuntu-24.04-arm, arch: arm64 }
+          - { target: windows,      runner: windows-2025,     arch: x64 }
+          - { target: windows,      runner: windows-11-arm,   arch: arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: ${{ matrix.arch }}
+      - uses: actions/download-artifact@v8
+        with: { name: "pkg-${{ matrix.target }}", path: dist }
+      - name: Executables depend only on system libraries
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir pkg && tar -C pkg -xzf dist/*.tar.gz
+          bad=0
+          for f in pkg/bin/* pkg/libexec/gcc/arm-none-eabi/*/*; do
+            [ -f "$f" ] && [ -x "$f" ] || continue
+            if [ "$RUNNER_OS" = macOS ]; then
+              deps=$(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@)' || true)
+            else
+              deps=$(readelf -d "$f" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' \
+                     | grep -vE '^(libc|libm|libdl|libpthread|librt|ld-linux.*)\.so' || true)
+            fi
+            if [ -n "$deps" ]; then echo "$f: $deps"; bad=1; fi
+          done
+          exit $bad
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+      - name: Smoke test
+        shell: bash
+        run: python tests/smoke.py dist/*.tar.gz
+
+  # --------------------------------------------------------------- release
+  release:
+    name: publish release
+    needs: test
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: pkg-*, path: dist, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: sources, path: sources }
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/versions.env
+          IFS=. read -r maj min pat <<< "$GCC_VERSION"
+          PKG_VERSION=$(printf '1.%02d%02d%02d.%s' "$maj" "$min" "$pat" "$PKG_REVISION")
+          TAG="v${PKG_VERSION}"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          cp scripts/sources.sha256 sources/SOURCES.sha256
+
+          {
+            echo "GCC **${GCC_VERSION}** for bare-metal Arm (\`arm-none-eabi\`), built from the upstream GNU sources with the Arm GNU Toolchain's configure options and multilibs, as PlatformIO packages."
+            echo
+            echo "| Component | Version |"
+            echo "|---|---|"
+            echo "| GCC (C, C++, Fortran) | ${GCC_VERSION} |"
+            echo "| binutils | ${BINUTILS_VERSION} |"
+            echo "| newlib / newlib-nano | ${NEWLIB_VERSION} |"
+            echo "| GDB | ${GDB_VERSION} |"
+            echo "| GMP / MPFR / MPC / ISL / Expat | ${GMP_VERSION} / ${MPFR_VERSION} / ${MPC_VERSION} / ${ISL_VERSION} / ${EXPAT_VERSION} |"
+            echo
+            echo "| Host | Package |"
+            echo "|---|---|"
+            for f in dist/*.tar.gz; do
+              n=$(basename "$f")
+              sys=${n#toolchain-gccarmnoneeabi-}; sys=${sys%-${PKG_VERSION}.tar.gz}
+              hosts=$(echo "$sys" | sed 's/-/`, `/g')
+              echo "| \`${hosts}\` | [${n}](${BASE}/${n}) |"
+            done
+            echo
+            echo "Windows arm64 runs the x64 build under Windows' built-in x64 emulation."
+            echo
+            echo "### Use in \`platformio.ini\`"
+            echo
+            echo '```ini'
+            echo "platform_packages ="
+            echo "    toolchain-gccarmnoneeabi @ ${BASE}/toolchain-gccarmnoneeabi-linux_x86_64-${PKG_VERSION}.tar.gz"
+            echo '```'
+            echo
+            echo "Pick the URL for the host that runs PlatformIO. SHA-256 checksums are attached as \`.sha256\` files."
+            echo
+            echo "### Sources"
+            echo
+            echo "The upstream source archives used for this build are attached unchanged; \`SOURCES.sha256\` lists their checksums. The build scripts are in this repository at this tag (\`scripts/\`)."
+            echo
+            echo "Every package passed the smoke test on its native GitHub runner: C, C++ and Fortran builds for Cortex-M with newlib and newlib-nano, GDB start-up, and a PlatformIO \`ststm32\` CMSIS build."
+          } > notes.md
+
+          assets=(dist/* sources/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "GCC ${GCC_VERSION} (built from source) — ${PKG_VERSION}" \
+              --notes-file notes.md
+          fi
