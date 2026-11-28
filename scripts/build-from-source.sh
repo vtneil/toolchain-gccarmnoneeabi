@@ -82,8 +82,9 @@ else
     *) echo "unsupported host $OS-$ARCH" >&2; exit 2 ;;
   esac
   if [[ $OS == Linux ]]; then
-    # Only glibc remains a dynamic dependency.
-    export LDFLAGS="-static-libstdc++ -static-libgcc"
+    # Only glibc remains a dynamic dependency (--as-needed drops the unused
+    # -latomic that GDB's configure adds).
+    export LDFLAGS="-static-libstdc++ -static-libgcc -Wl,--as-needed"
   fi
   # keep a host-tools-only build apart from a full native build
   if [[ -n $LIBS_FROM ]]; then TAG="$TAG-hostonly"; fi
@@ -201,6 +202,11 @@ build_deps() {
   run expat-configure "$WORK/src/expat/configure" "${common[@]}" \
     --without-docbook --without-xmlwf --without-examples --without-tests
   run expat-make make MAKEINFO=true -j"$JOBS"; run expat-install make MAKEINFO=true install
+
+  # GDB's --with-lib*-type=static turns the "-lm" in libexpat.la into
+  # "-l:libm.a", which needs glibc's static libraries (missing in manylinux).
+  # The .la files are only libtool bookkeeping; drop them.
+  find "$DEPS/lib" -maxdepth 1 -name '*.la' -delete
 }
 
 # ---------------------------------------------------------------- binutils
