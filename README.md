@@ -78,6 +78,11 @@ archives). GitHub-hosted jobs are limited to 6 hours, so:
 Each package is then checked for non-system shared-library dependencies and
 smoke-tested on its native runner.
 
+To release a green run without rebuilding:
+`gh workflow run source-release.yml -f run_id=<run id>`. It publishes that
+run's packages and source archives (`scripts/release.sh`), with the tag on
+the commit the run built.
+
 ## CI and releases
 
 `.github/workflows/xpack.yml` runs on GitHub Actions:

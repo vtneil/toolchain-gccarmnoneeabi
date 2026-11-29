@@ -1,0 +1,54 @@
+name: Source build release
+
+# Publishes the GitHub release for an already finished, green "Source build"
+# run, from that run's artifacts (no rebuild). The release tag points at the
+# commit that run built.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of a successful 'Source build' run"
+        required: true
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check the run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IFS=$'\t' read -r name conclusion sha < <(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${{ inputs.run_id }}" \
+            -q '[.name, .conclusion, .head_sha] | @tsv')
+          echo "run ${{ inputs.run_id }}: $name, $conclusion, $sha"
+          [ "$name" = "Source build" ] || { echo "not a Source build run" >&2; exit 1; }
+          [ "$conclusion" = success ] || { echo "run did not succeed" >&2; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Same versions and sources as the tested commit
+        run: git diff --exit-code ${{ steps.run.outputs.sha }} -- scripts/versions.env scripts/sources.sha256
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: sources
+          path: sources
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh dist sources --target "${{ steps.run.outputs.sha }}"
