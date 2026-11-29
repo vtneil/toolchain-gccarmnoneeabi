@@ -60,6 +60,9 @@ Steps are resumable: finished steps leave a stamp in `work/src/<host>/stamps/`
 and are skipped on the next run (`--clean` starts over). Logs are in
 `work/src/<host>/logs/`. The packages carry the license texts in
 `share/licenses/` and a README generated from `scripts/package-README.md`.
+The target libraries are compiled with `-ffile-prefix-map`, so paths such as
+newlib's `assert` file names are relative (`src/newlib/...`) instead of the
+build machine's folders; the build fails if one is left outside debug info.
 
 ### Source-build CI
 

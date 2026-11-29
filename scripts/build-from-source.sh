@@ -102,6 +102,11 @@ PREFIX="$WORK/install"
 NANO="$WORK/nano"
 SYSROOT="$PREFIX/$TARGET"
 LOGS="$WORK/logs"
+# Keep this machine's paths out of the target libraries: __FILE__ (newlib's
+# assert messages, libstdc++'s) would otherwise embed e.g. /__w/... in user
+# firmware, and debug info would name the build folders. Paths under $WORK
+# become relative: src/newlib/newlib/libc/stdlib/dtoa.c, build/..., install/...
+TARGET_PATHS="-ffile-prefix-map=$WORK/="
 
 maj=${GCC_VERSION%%.*}; rest=${GCC_VERSION#*.}; min=${rest%%.*}; pat=${rest#*.}
 PKG_VERSION=$(printf '1.%02d%02d%02d.%s' "$maj" "$min" "$pat" "$PKG_REVISION")
@@ -284,7 +289,7 @@ build_newlib() {
   run newlib-configure "$WORK/src/newlib/configure" --prefix="$PREFIX" "${NEWLIB_COMMON[@]}" \
     --enable-newlib-io-long-long --enable-newlib-io-c99-formats \
     --enable-newlib-register-fini --enable-newlib-reent-check-verify --enable-newlib-mb
-  run newlib-make make MAKEINFO=true -j"$JOBS" CFLAGS_FOR_TARGET="-O2 -ffunction-sections -fdata-sections"
+  run newlib-make make MAKEINFO=true -j"$JOBS" CFLAGS_FOR_TARGET="$TARGET_PATHS -O2 -ffunction-sections -fdata-sections"
   run newlib-install make MAKEINFO=true install
 }
 
@@ -297,7 +302,7 @@ build_newlib_nano() {
     --disable-newlib-fseek-optimization --disable-newlib-wide-orient \
     --enable-newlib-nano-malloc --disable-newlib-unbuf-stream-opt \
     --enable-lite-exit --enable-newlib-global-atexit --enable-newlib-nano-formatted-io
-  run nano-make make MAKEINFO=true -j"$JOBS" CFLAGS_FOR_TARGET="-Os -ffunction-sections -fdata-sections"
+  run nano-make make MAKEINFO=true -j"$JOBS" CFLAGS_FOR_TARGET="$TARGET_PATHS -Os -ffunction-sections -fdata-sections"
   run nano-install make MAKEINFO=true install
 }
 
@@ -312,8 +317,8 @@ build_gcc_final() {
   run gcc2-make make MAKEINFO=true -j"$JOBS" \
     INHIBIT_LIBC_CFLAGS="-DUSE_TM_CLONE_REGISTRY=0" \
     LDFLAGS_FOR_TARGET="--specs=nosys.specs" \
-    CFLAGS_FOR_TARGET="-O2 -ffunction-sections -fdata-sections" \
-    CXXFLAGS_FOR_TARGET="-O2 -ffunction-sections -fdata-sections"
+    CFLAGS_FOR_TARGET="$TARGET_PATHS -O2 -ffunction-sections -fdata-sections" \
+    CXXFLAGS_FOR_TARGET="$TARGET_PATHS -O2 -ffunction-sections -fdata-sections"
   run gcc2-install make MAKEINFO=true install
 }
 
@@ -325,8 +330,8 @@ build_libstdcxx_nano() {
   run gccnano-make make MAKEINFO=true -j"$JOBS" all-target-libstdc++-v3 \
     INHIBIT_LIBC_CFLAGS="-DUSE_TM_CLONE_REGISTRY=0" \
     LDFLAGS_FOR_TARGET="--specs=nosys.specs" \
-    CFLAGS_FOR_TARGET="-Os -ffunction-sections -fdata-sections" \
-    CXXFLAGS_FOR_TARGET="-Os -ffunction-sections -fdata-sections -fno-exceptions"
+    CFLAGS_FOR_TARGET="$TARGET_PATHS -Os -ffunction-sections -fdata-sections" \
+    CXXFLAGS_FOR_TARGET="$TARGET_PATHS -Os -ffunction-sections -fdata-sections -fno-exceptions"
   run gccnano-install make MAKEINFO=true install-target-libstdc++-v3
 }
 
@@ -397,6 +402,28 @@ cleanup_and_strip() {
   done
 }
 
+# Nothing that can be linked into firmware may contain this machine's build
+# paths (see TARGET_PATHS). Debug info is only counted: libgfortran compiles
+# its Fortran sources with a fixed FCFLAGS (-g -O2), outside TARGET_PATHS.
+# Only meaningful where the target libraries were built, not with --libs-from.
+check_target_paths() {
+  [[ -z $LIBS_FROM ]] || return 0
+  log "check target libraries for build paths"
+  local t="$WORK/pathcheck" f bad=() dbg=0
+  mkdir -p "$t"
+  while IFS= read -r -d '' f; do
+    LC_ALL=C grep -qaF "$WORK/" "$f" || continue
+    "$PREFIX/bin/$TARGET-objcopy" --strip-debug "$f" "$t/stripped"
+    if LC_ALL=C grep -qaF "$WORK/" "$t/stripped"; then bad+=("${f#"$PREFIX"/}"); else dbg=$((dbg + 1)); fi
+  done < <(find "$PREFIX/lib/gcc/$TARGET" "$PREFIX/$TARGET/lib" -type f \( -name '*.a' -o -name '*.o' \) -print0)
+  echo "files with build paths in debug info only: $dbg"
+  if [[ ${#bad[@]} -gt 0 ]]; then
+    echo "build paths ($WORK/) outside debug info in:" >&2
+    printf '  %s\n' "${bad[@]:0:20}" >&2
+    exit 1
+  fi
+}
+
 verify_native() {
   [[ -z $HOST ]] || return 0
   log "verify"
@@ -456,6 +483,7 @@ else
   step merge-nano merge_nano
 fi
 cleanup_and_strip
+check_target_paths
 verify_native
 pack
 log "done in $(( (SECONDS - START) / 60 )) min"
