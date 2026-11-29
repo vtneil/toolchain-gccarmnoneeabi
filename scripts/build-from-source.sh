@@ -256,7 +256,14 @@ build_gdb() {
 # --------------------------------------------------------------------- gcc
 gcc_configure() {   # gcc_configure <prefix> <sysroot> extra-args...
   local prefix=$1 sysroot=$2; shift 2
-  "$WORK/src/gcc/configure" \
+  # Called by a relative path (we are in $BUILD/<name>), so GCC's srcdir and
+  # the target libraries' source folders are relative too. gfortran writes
+  # the source file name as given on its command line into runtime error
+  # messages ("At line 59 of file .../random_init.f90"), and no prefix-map
+  # option changes that; an absolute srcdir would put this machine's path
+  # into libgfortran.a (see check_target_paths).
+  [[ $PWD == "$BUILD"/* && $PWD != "$BUILD"/*/* ]] || { echo "gcc_configure must run in \$BUILD/<name>" >&2; exit 1; }
+  ../../src/gcc/configure \
     --target=$TARGET --prefix="$prefix" $HOST_ARG \
     --with-sysroot="$sysroot" --with-native-system-header-dir=/include \
     --with-gmp="$DEPS" --with-mpfr="$DEPS" --with-mpc="$DEPS" --with-isl="$DEPS" \
