@@ -63,9 +63,7 @@ and are skipped on the next run (`--clean` starts over). Logs are in
 
 ### Source-build CI
 
-`gh workflow run source.yml` (add `-f release=true` to publish the GitHub
-release `v1.160200.0` with the packages and the unchanged upstream source
-archives). GitHub-hosted jobs are limited to 6 hours, so:
+`gh workflow run source.yml`. GitHub-hosted jobs are limited to 6 hours, so:
 
 - the target libraries (newlib, libgcc, libstdc++, libgfortran for all
   multilibs) are host-independent and built once, on Linux x64 in a
@@ -76,12 +74,16 @@ archives). GitHub-hosted jobs are limited to 6 hours, so:
 - every job has `timeout-minutes: 340`.
 
 Each package is then checked for non-system shared-library dependencies and
-smoke-tested on its native runner.
+smoke-tested on its native runner. If everything passes, the release job
+waits for your approval (see [Releasing](#releasing)) and publishes
+`v<package version>` with the packages and the unchanged upstream source
+archives. Approve within 7 days, while the run's artifacts are kept.
 
-To release a green run without rebuilding:
-`gh workflow run source-release.yml -f run_id=<run id>`. It publishes that
-run's packages and source archives (`scripts/release.sh`), with the tag on
-the commit the run built.
+To release an earlier green run without rebuilding (for example when its
+release job was rejected or failed):
+`gh workflow run source-release.yml -f run_id=<run id>`. It also waits for
+approval, then publishes that run's packages and source archives
+(`scripts/release.sh`), with the tag on the commit the run built.
 
 ## CI and releases
 
@@ -93,12 +95,26 @@ the commit the run built.
    `windows-2025` and `windows-11-arm`. It compiles C and C++ for several
    Cortex-M cores with newlib and newlib-nano, then builds a PlatformIO
    `ststm32` CMSIS project with the package.
-3. **release**: only when the workflow is started by hand with *release*
-   ticked. It publishes `v<package version>` with every tarball and its `.sha256`.
+3. **release**: on `main` only, after every test passed, and only if
+   `v<package version>` has no published release yet. It waits for your
+   approval, then publishes the release with every tarball and its `.sha256`.
 
-```sh
-gh workflow run xpack.yml -f release=true
-```
+### Releasing
+
+Both build workflows (`xpack.yml`, `source.yml`) end with a release job in
+the `github-release` environment, which requires a reviewer's approval and
+allows only `main`. When the tests pass, the run shows *Review deployments*:
+approve to publish the GitHub release, reject to skip it. The release is
+tagged on the commit that was built and tested (`scripts/gh-release.sh`). It
+stays a draft until every file is uploaded. A published release is never
+replaced: bump the package revision to release again.
+
+GitHub's workflow token cannot create a tag on a commit whose workflow files
+differ from `main`'s. If `main` moved on that way during the run, the job
+fails and prints the `git tag` / `git push` commands; push the tag yourself
+and re-run the job.
+
+Publishing to the PlatformIO Registry stays a separate, manual step (below).
 
 To smoke-test locally: `python3 tests/smoke.py dist/<package>.tar.gz` (needs `pip install platformio`, or pass `--no-pio`).
 

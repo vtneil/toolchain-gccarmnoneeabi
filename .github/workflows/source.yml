@@ -1,8 +1,11 @@
 name: Source build
 
 # Builds arm-none-eabi GCC (scripts/versions.env) from source for six hosts,
-# smoke-tests each package on its native runner and optionally publishes a
-# GitHub release with the packages and the exact source archives.
+# smoke-tests each package on its native runner. When every test passes on
+# main and that version has no published release yet, the release job waits
+# for approval in the `github-release` environment, then publishes the GitHub
+# release (packages plus the exact source archives) tagged on the built
+# commit. Approve within 7 days, while the artifacts are kept.
 #
 # Every job stays under GitHub's 6-hour limit:
 #   - target libraries (newlib, libgcc, libstdc++, libgfortran for all
@@ -13,11 +16,6 @@ name: Source build
 
 on:
   workflow_dispatch:
-    inputs:
-      release:
-        description: "Publish a GitHub release after tests pass"
-        type: boolean
-        default: false
 
 concurrency:
   group: source-${{ github.ref }}
@@ -27,6 +25,23 @@ env:
   MANYLINUX_PY: /opt/python/cp313-cp313/bin
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      released: ${{ steps.v.outputs.released }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source scripts/versions.env
+          IFS=. read -r maj min pat <<< "$GCC_VERSION"
+          v=$(printf '1.%02d%02d%02d.%s' "$maj" "$min" "$pat" "$PKG_REVISION")
+          r=$(scripts/gh-release.sh --exists "v$v")
+          echo "released=$r" >> "$GITHUB_OUTPUT"
+          echo "package $v, already released: $r"
+
   sources:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -206,9 +221,10 @@ jobs:
   # --------------------------------------------------------------- release
   release:
     name: publish release
-    needs: test
-    if: inputs.release
+    needs: [plan, test]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.released == 'false'
     runs-on: ubuntu-24.04
+    environment: github-release
     permissions:
       contents: write
     steps:
@@ -220,4 +236,4 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release.sh dist sources --target "$GITHUB_SHA"
+        run: scripts/release.sh dist sources "$GITHUB_SHA"

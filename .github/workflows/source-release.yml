@@ -2,7 +2,9 @@ name: Source build release
 
 # Publishes the GitHub release for an already finished, green "Source build"
 # run, from that run's artifacts (no rebuild). The release tag points at the
-# commit that run built.
+# commit that run built. Like the release job in source.yml, it waits for
+# approval in the `github-release` environment. Use it when that run's own
+# release job was skipped, rejected or failed.
 
 on:
   workflow_dispatch:
@@ -14,6 +16,7 @@ on:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    environment: github-release
     permissions:
       contents: write
       actions: read
@@ -51,4 +54,4 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release.sh dist sources --target "${{ steps.run.outputs.sha }}"
+        run: scripts/release.sh dist sources "${{ steps.run.outputs.sha }}"

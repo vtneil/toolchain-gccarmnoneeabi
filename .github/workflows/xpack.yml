@@ -1,16 +1,13 @@
 name: xPack repackage
 
 # Repackages the xPack GNU Arm Embedded GCC release (see XPACK_VERSION in
-# build.py) as PlatformIO packages, smoke-tests each one on its native host,
-# and optionally publishes a GitHub release.
+# build.py) as PlatformIO packages and smoke-tests each one on its native host.
+# On main, when every test passes and that version has no published release
+# yet, the release job waits for approval in the `github-release` environment
+# and then publishes the GitHub release, tagged on the tested commit.
 
 on:
   workflow_dispatch:
-    inputs:
-      release:
-        description: "Publish a GitHub release after tests pass"
-        type: boolean
-        default: false
   push:
     branches: [main]
     paths:
@@ -28,6 +25,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      released: ${{ steps.v.outputs.released }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(python3 -c 'import importlib.util as u; s=u.spec_from_file_location("b","build.py"); b=u.module_from_spec(s); s.loader.exec_module(b); print(b.DEFAULT_PKG_VERSION)')
+          r=$(scripts/gh-release.sh --exists "v$v")
+          echo "released=$r" >> "$GITHUB_OUTPUT"
+          echo "package $v, already released: $r"
+
   pack:
     name: pack ${{ matrix.target }}
     runs-on: ubuntu-24.04
@@ -81,9 +93,10 @@ jobs:
 
   release:
     name: publish release
-    needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.release
+    needs: [plan, test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.outputs.released == 'false'
     runs-on: ubuntu-24.04
+    environment: github-release
     permissions:
       contents: write
     steps:
@@ -134,11 +147,5 @@ jobs:
             echo "Every package passed the smoke test on its native GitHub runner: C and C++ builds for Cortex-M0+/M4/M7/M33 with newlib and newlib-nano, plus a PlatformIO \`ststm32\` CMSIS build."
           } > notes.md
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" --notes-file notes.md
-          else
-            gh release create "$TAG" dist/* \
-              --title "GCC ${GCC_VERSION} (xPack ${XPACK_VERSION}) — ${PKG_VERSION}" \
-              --notes-file notes.md
-          fi
+          scripts/gh-release.sh "$TAG" "$GITHUB_SHA" \
+            "GCC ${GCC_VERSION} (xPack ${XPACK_VERSION}) — ${PKG_VERSION}" notes.md dist/*

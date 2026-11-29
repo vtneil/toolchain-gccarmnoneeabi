@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Create (or update) the GitHub release for the source-built packages.
+# Create the GitHub release for the source-built packages, tagged on SHA
+# (the commit that was built and tested), via scripts/gh-release.sh.
 #
-#   scripts/release.sh DIST_DIR SOURCES_DIR [--target SHA]
+#   scripts/release.sh DIST_DIR SOURCES_DIR SHA
 #
 # DIST_DIR holds the six packages and their .sha256 files, SOURCES_DIR the
 # upstream source archives. Versions come from scripts/versions.env. Needs
@@ -10,9 +11,7 @@
 
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-DIST=$1; SOURCES=$2; shift 2
-TARGET_SHA=""
-if [[ ${1:-} == --target ]]; then TARGET_SHA=$2; fi
+DIST=$1; SOURCES=$2; SHA=$3
 
 # shellcheck source=versions.env
 source "$ROOT/scripts/versions.env"
@@ -76,12 +75,5 @@ notes=$(mktemp)
 } > "$notes"
 
 assets=("${pkgs[@]}" "${pkgs[@]/%/.sha256}" "$SOURCES"/*)
-if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" -R "$REPO" "${assets[@]}" --clobber
-  gh release edit "$TAG" -R "$REPO" --notes-file "$notes"
-else
-  gh release create "$TAG" -R "$REPO" "${assets[@]}" ${TARGET_SHA:+--target "$TARGET_SHA"} \
-    --title "GCC ${GCC_VERSION} (built from source) — ${PKG_VERSION}" \
-    --notes-file "$notes"
-fi
-echo "released $TAG: https://github.com/${REPO}/releases/tag/${TAG}"
+"$ROOT/scripts/gh-release.sh" "$TAG" "$SHA" \
+  "GCC ${GCC_VERSION} (built from source) — ${PKG_VERSION}" "$notes" "${assets[@]}"
